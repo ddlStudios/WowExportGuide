@@ -23,7 +23,7 @@ local ADDON, ns = ...
 ns = ns or {}
 
 local VERSION_FORMATO = 1
-local VERSION_ADDON = "1.10.1" -- la misma que en el .toc: es la que dice /wfgversion
+local VERSION_ADDON = "1.11.1" -- la misma que en el .toc: es la que dice /wfgversion
 local PREFIJO = "!WFG:" .. VERSION_FORMATO .. ":"
 
 -- Llama a una función del juego sin que un fallo rompa el addon (si no existe o falla, devuelve nil).
@@ -131,11 +131,45 @@ end
 
 -- ------------------------------------------------------------------ PvP
 
--- Solo se incluye lo que el juego da de verdad. El rango en el cliente clásico va de 5 a 18 (rango 1 a 14).
+-- Rango PvP de Forever: lo lleva una «facción de renombre» (la 2800) y la propia pestaña PvP del juego lo lee con C_MajorFactions.
+-- renownLevel = rango (0 = civil), renownReputationEarned = puntos de rango dentro de ese rango (p. ej. 125),
+-- renownLevelThreshold = puntos que piden para el siguiente (p. ej. 750). El nombre sale del cliente, en su idioma.
+local FACCION_RANGOS = 2800
+local function rango_forever()
+  local mf = _G.C_MajorFactions
+  if type(mf) ~= "table" then return nil end
+  local info = intentar(mf.GetMajorFactionProgressionInfo, FACCION_RANGOS)
+  if type(info) ~= "table" then return nil end
+  local function num(v) return type(v) == "number" and v == v and v or nil end
+  local r = {
+    nivel = num(info.renownLevel) or 0, puntos = num(info.renownReputationEarned), siguiente = num(info.renownLevelThreshold),
+    maximo = num(info.maxLevel), semana = num(info.currentWeekProgressiveMaxLevel),
+  }
+  local anteriores = num(intentar(mf.GetTotalReputationForRenownLevel, FACCION_RANGOS, r.nivel))
+  if anteriores and r.puntos then r.total = anteriores + r.puntos end
+  if r.semana and r.semana > 0 then r.total_semana = num(intentar(mf.GetTotalReputationForRenownLevel, FACCION_RANGOS, r.semana)) end
+  if r.nivel <= 0 then
+    if type(PVP_RANK_0_NAME) == "string" and PVP_RANK_0_NAME ~= "" then r.nombre = PVP_RANK_0_NAME end
+  elseif type(GetText) == "function" and type(Enum) == "table" and type(Enum.PvPRanks) == "table" and Enum.PvPRanks.Rank_1 then
+    local faccion = (intentar(UnitFactionGroup, "player") == "Alliance") and 1 or 0
+    local sexo = num(intentar(UnitSex, "player")) or 2
+    local n = intentar(GetText, "PVP_RANK_" .. tostring(Enum.PvPRanks.Rank_1 + r.nivel - 1) .. "_" .. faccion, sexo)
+    if type(n) == "string" and n ~= "" then r.nombre = n end
+  end
+  return r
+end
+
+-- Solo se incluye lo que el juego da de verdad. El rango (1 a 14) sale de la facción de rangos de Forever; en el cliente clásico
+-- iba de 5 a 18 en UnitPVPRank, y se usa solo si el cliente no tiene lo anterior.
 local function pvp()
   local r = {}
-  local bruto = intentar(UnitPVPRank, "player")
-  if type(bruto) == "number" and bruto >= 5 and bruto <= 18 then r.rank = bruto - 4 end
+  local rf = rango_forever()
+  if rf then
+    if rf.nivel >= 1 and rf.nivel <= 14 then r.rank = rf.nivel end
+  else
+    local bruto = intentar(UnitPVPRank, "player")
+    if type(bruto) == "number" and bruto >= 5 and bruto <= 18 then r.rank = bruto - 4 end
+  end
   -- Honor: según el cliente viene de una función clásica, de la moneda «Honor» o de UnitHonor. Un 0 también cuenta.
   local honor = intentar(GetHonorCurrency)
   -- UnitHonor NO sirve aquí: en este cliente es el progreso dentro del nivel de honor, no el honor total.
@@ -669,7 +703,8 @@ end
 --   mn = [{n, q, ic}] monedas (honor, marcas...)                      rp = [{n, s = nivel 1-8, v = puntos, m = máximo}]
 --   sk = [{n, r, m}] habilidades (armas, defensa, idiomas...)         sp = [{n, s = ["Hechizo|Rango", ...]}] libro de hechizos
 --   xp = {a = actual, m = para subir, d = descansado}                 bg = bolsas [{i, c, n, ic}]   bk = banco (solo si se abrió)
---   pv = {hl = nivel de honor, hx = progreso, hm = máximo del nivel, hk, dk, hoy = {hk, ph}, ayer = {hk, dk, ph}, sem = {hk, ph}, ant = {hk, dk, ph, rk}}  estadísticas PvP
+--   pv = {rl = rango (0 = civil), rpt = puntos de rango, rpm = puntos del siguiente rango, rtot = total de la temporada, rmax = rango máximo,
+--         rwk = rango tope de esta semana, rwkt = puntos totales de ese tope, rn = nombre del rango, rp = progreso 0-1, hk, dk, hoy = {hk, ph}, ayer = {hk, dk, ph}, sem = {hk, ph}, ant = {hk, dk, ph, rk}}  estadísticas PvP
 --   lg = {pt = puntos, l = [{i, n, p, d = "AAAA-MM-DD"}]}  logros     mt = [nombres] monturas      mc = [nombres] mascotas
 --   tj = segundos jugados     zn = zona   sz = subzona
 
@@ -1022,20 +1057,22 @@ local function x_pvp()
     end
     return next(o) ~= nil and o or nil
   end
-  -- Sistema moderno de honor: nivel y progreso dentro del nivel (p. ej. 0 / 5500).
-  local nivel = numero(intentar(UnitHonorLevel, "player"))
-  if nivel then
-    pv.hl = nivel
-    pv.hx = numero(intentar(UnitHonor, "player"))
-    pv.hm = numero(intentar(UnitHonorMax, "player"))
-  end
-  -- Clásico: progreso hacia el siguiente rango (0 a 1) y nombre del rango actual.
-  local progreso = numero(intentar(GetPVPRankProgress))
-  if progreso and progreso >= 0 and progreso <= 1 then pv.rp = progreso end
-  local bruto = numero(intentar(UnitPVPRank, "player"))
-  if bruto and bruto >= 5 and bruto <= 18 then
-    local nombre = intentar(GetPVPRankInfo, bruto, "player") or intentar(GetPVPRankInfo, bruto)
-    if type(nombre) == "string" and nombre ~= "" then pv.rn = nombre:sub(1, 40) end
+  -- Forever: rango (0 = civil), puntos de rango dentro de él y puntos que pide el siguiente (p. ej. 125 / 750), total de la
+  -- temporada y tope semanal. El «nivel de honor» del cliente moderno no es el rango de Forever: no se exporta.
+  local rf = rango_forever()
+  if rf then
+    pv.rl, pv.rpt, pv.rpm, pv.rtot, pv.rmax, pv.rwk, pv.rwkt = rf.nivel, rf.puntos, rf.siguiente, rf.total, rf.maximo, rf.semana, rf.total_semana
+    if rf.nombre then pv.rn = rf.nombre:sub(1, 40) end
+    if rf.puntos and rf.siguiente and rf.siguiente > 0 then pv.rp = math.min(1, rf.puntos / rf.siguiente) end
+  else
+    -- Cliente clásico: progreso hacia el siguiente rango (0 a 1) y nombre del rango actual.
+    local progreso = numero(intentar(GetPVPRankProgress))
+    if progreso and progreso >= 0 and progreso <= 1 then pv.rp = progreso end
+    local bruto = numero(intentar(UnitPVPRank, "player"))
+    if bruto and bruto >= 5 and bruto <= 18 then
+      local nombre = intentar(GetPVPRankInfo, bruto, "player") or intentar(GetPVPRankInfo, bruto)
+      if type(nombre) == "string" and nombre ~= "" then pv.rn = nombre:sub(1, 40) end
+    end
   end
   local vida = t(GetPVPLifetimeStats, { "hk", "dk" })
   if vida then pv.hk, pv.dk = vida.hk, vida.dk end
@@ -1568,6 +1605,38 @@ function ns.ProbarHabilidades()
   end
 end
 
+-- /wfgpvptest: qué da el juego para el rango PvP de Forever (rango, puntos de rango, honor) y qué exportaría el addon.
+function ns.ProbarPvp()
+  local function di(t) print("|cffffd100WFG pvp:|r " .. t) end
+  local mf = _G.C_MajorFactions
+  di("API — " .. (type(mf) == "table" and "C_MajorFactions |cff00ff00sí|r" or "C_MajorFactions |cffff4040no|r (este cliente no es el de Forever)"))
+  local info = type(mf) == "table" and intentar(mf.GetMajorFactionProgressionInfo, FACCION_RANGOS) or nil
+  if type(info) == "table" then
+    local partes = {}
+    for k, v in pairs(info) do
+      if type(v) == "number" or type(v) == "string" or type(v) == "boolean" then partes[#partes + 1] = tostring(k) .. "=" .. tostring(v) end
+    end
+    table.sort(partes)
+    di("Lo que da el juego (facción " .. FACCION_RANGOS .. ") — " .. (#partes > 0 and table.concat(partes, ", ") or "tabla vacía"))
+  else
+    di("El juego no da datos de la facción de rangos " .. FACCION_RANGOS .. " (¿cliente distinto, o no has entrado aún en el mundo?)")
+  end
+  local rf = rango_forever()
+  if rf then
+    di(string.format("Rango: %s (%s) · puntos de rango: %s / %s · total de la temporada: %s · tope de esta semana: rango %s (%s puntos) · rango máximo: %s",
+      tostring(rf.nivel), rf.nombre or "sin nombre", tostring(rf.puntos or "?"), tostring(rf.siguiente or "?"), tostring(rf.total or "?"),
+      tostring(rf.semana or "?"), tostring(rf.total_semana or "?"), tostring(rf.maximo or "?")))
+  end
+  local pv = pvp()
+  di("Honor (moneda): " .. (pv.honor and tostring(pv.honor) or "no lo da el juego") .. " · rango que se exportará: " .. (pv.rank and tostring(pv.rank) or ((rf and rf.nivel == 0) and "ninguno (civil)" or "no lo da el juego")))
+  local ex = x_pvp() or {}
+  di(string.format("Se exportará — rl %s, rpt %s, rpm %s, rtot %s, rwk %s, rwkt %s, rn %s, estadísticas de honor %s",
+    tostring(ex.rl), tostring(ex.rpt), tostring(ex.rpm), tostring(ex.rtot), tostring(ex.rwk), tostring(ex.rwkt), tostring(ex.rn), ex.hk and "sí" or "no"))
+  local nombres_rango, valores_rango = buscar_rango_pvp()
+  di("Funciones con rank/honor (búsqueda): " .. (#nombres_rango > 0 and table.concat(nombres_rango, ", ", 1, math.min(#nombres_rango, 25)) or "ninguna"))
+  if #valores_rango > 0 then di("Valores — " .. table.concat(valores_rango, " · ")) end
+end
+
 function ns.Probar()
   local function di(t) print("|cffffd100WFG prueba:|r " .. t) end
   local function existe(nombre, valor) return nombre .. (valor and " |cff00ff00sí|r" or " |cffff4040no|r") end
@@ -1595,13 +1664,7 @@ function ns.Probar()
   ns.ProbarHabilidades()
   di(string.format("Datos — bolsas %d objetos distintos, banco %d (hay que abrirlo), PvP %s, logros %d (puntos %s), monturas %d, mascotas %d, tiempo jugado %s",
     n(x.bg), n(x.bk), x.pv and "sí" or "no", x.lg and #x.lg.l or 0, x.lg and tostring(x.lg.pt) or "?", n(x.mt), n(x.mc), x.tj and "sí" or "pendiente (repite el comando)"))
-  local pv = pvp()
-  local ex = x.pv or {}
-  di("Honor: " .. (pv.honor and tostring(pv.honor) or "no lo da el juego") .. " · rango: " .. (pv.rank and tostring(pv.rank) or "no lo da el juego")
-    .. " · nivel de honor: " .. (ex.hl and (tostring(ex.hl) .. " (" .. tostring(ex.hx or "?") .. "/" .. tostring(ex.hm or "?") .. ")") or "no lo da el juego"))
-  local nombres_rango, valores_rango = buscar_rango_pvp()
-  di("Rango PvP (búsqueda) — funciones con rank/honor: " .. (#nombres_rango > 0 and table.concat(nombres_rango, ", ", 1, math.min(#nombres_rango, 25)) or "ninguna"))
-  if #valores_rango > 0 then di("Rango PvP (valores) — " .. table.concat(valores_rango, " · ")) end
+  di("PvP (rango, puntos de rango y honor): escribe /wfgpvptest")
   local t, t2 = talentos()
   local puntos, con_pos = 0, 0
   for _, a in ipairs(t) do
@@ -2136,6 +2199,8 @@ if type(CreateFrame) == "function" then
   SlashCmdList["WFGGANZUA"] = function() ns.ProbarHabilidades() end
   SLASH_WFGPROBAR1 = "/wfgprobar"
   SlashCmdList["WFGPROBAR"] = function() ns.Probar() end
+  SLASH_WFGPVPTEST1 = "/wfgpvptest"
+  SlashCmdList["WFGPVPTEST"] = function() ns.ProbarPvp() end
   SLASH_WFGNOMBRES1 = "/wfgnombres"
   SlashCmdList["WFGNOMBRES"] = function() ns.MostrarNombres() end
   SLASH_WFGASPECTO1 = "/wfgaspecto"
@@ -2188,7 +2253,7 @@ if type(CreateFrame) == "function" then
     pcall(crear_boton_minimapa)
     pcall(crear_boton_recargar) -- se crea ya, fuera de combate, para que luego pueda mostrarse en cualquier momento
     pedir_hermandad()
-    print("|cffffd100WoW Forever Guide:|r escribe /wfg o pulsa el botón del minimapa para exportar tu personaje (/wfgboton lo oculta; /wfgprobar para ver qué da tu cliente, /wfgaspecto para probar el aspecto, /wfgnombres para ver tus dos nombres).")
+    print("|cffffd100WoW Forever Guide:|r escribe /wfg o pulsa el botón del minimapa para exportar tu personaje (/wfgboton lo oculta; /wfgprobar para ver qué da tu cliente, /wfgpvptest para probar el rango PvP, /wfgaspecto para probar el aspecto, /wfgnombres para ver tus dos nombres).")
     ns.PedirTiempo()
   end)
 end
