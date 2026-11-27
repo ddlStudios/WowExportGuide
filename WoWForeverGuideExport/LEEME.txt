@@ -1,4 +1,4 @@
-WoW Forever Guide - Exportar personaje (v1.11.1)
+WoW Forever Guide - Exportar personaje (v1.12)
 ================================================
 
 Para qué sirve
@@ -36,6 +36,9 @@ Notas
   - El texto ahora es más largo (equipo y talentos): copia siempre entero con Ctrl+A / Ctrl+C si hace falta.
   - Los talentos se leen de dos maneras según el cliente. Si salen como «Árbol 1, Árbol 2...» es la forma moderna.
   - Si algún dato no sale (por ejemplo el rango PvP), la app no lo toca: lo que ya tengas apuntado se conserva.
+  - Si también usas los addons CervecerosMendigos (PvP y PvPOutdoor), se añaden tus últimas partidas de campo de
+    batalla y tus enemigos (los que más has matado, los que más te han matado y tu lista de venganza). Se elige
+    qué y cuántos en sus pestañas, apartado «Exportar a la app WoW Forever Guide».
   - Las profesiones solo cuentan las 12 de la app (las 9 primarias sin joyería y cocina, pesca y primeros auxilios).
   - También se guarda el último texto en el archivo del addon (WTF\Account\<cuenta>\SavedVariables\WoWForeverGuideExport.lua)
     al salir del juego o con /reload.

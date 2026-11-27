@@ -23,7 +23,7 @@ local ADDON, ns = ...
 ns = ns or {}
 
 local VERSION_FORMATO = 1
-local VERSION_ADDON = "1.11.1" -- la misma que en el .toc: es la que dice /wfgversion
+local VERSION_ADDON = "1.12" -- la misma que en el .toc: es la que dice /wfgversion
 local PREFIJO = "!WFG:" .. VERSION_FORMATO .. ":"
 
 -- Llama a una función del juego sin que un fallo rompa el addon (si no existe o falla, devuelve nil).
@@ -1430,6 +1430,41 @@ local function capturar_recetas(alTerminar, verboso)
   siguiente(1)
 end
 
+-- Datos de los addons CervecerosMendigos, si están instalados: cada uno deja una función en
+-- CervecerosMendigosExporta (espia = enemigos y venganza; combates = últimas partidas). Solo se copian
+-- números y textos cortos, con tope de filas, para que el texto no crezca.
+local function limpio_cm(v, profundidad)
+  local t = type(v)
+  if t == "number" then return numero(v) end
+  if t == "string" then
+    if issecretvalue and issecretvalue(v) then return nil end
+    return v:sub(1, 60)
+  end
+  if t ~= "table" or profundidad > 3 then return nil end
+  local o, n = {}, 0
+  for k, x in pairs(v) do
+    if (type(k) == "string" and #k <= 4) or (type(k) == "number" and k >= 1 and k <= 50) then
+      local y = limpio_cm(x, profundidad + 1)
+      if y ~= nil then o[k] = y; n = n + 1 end
+    end
+  end
+  return n > 0 and o or nil
+end
+
+local function x_cerveceros()
+  local registro = _G.CervecerosMendigosExporta
+  if type(registro) ~= "table" then return nil end
+  local salida = {}
+  for clave, corta in pairs({ espia = "es", combates = "cb" }) do
+    local f = registro[clave]
+    if type(f) == "function" then
+      local ok, datos = pcall(f)
+      if ok and type(datos) == "table" then salida[corta] = limpio_cm(datos, 0) end
+    end
+  end
+  return next(salida) ~= nil and salida or nil
+end
+
 local function extras()
   local x = {}
   local function poner(clave, valor)
@@ -1463,6 +1498,7 @@ local function extras()
   poner("rc", cap.recetas)
   poner("ri", cap.recetas_id)
   poner("tx", cap.rutas)
+  poner("cm", x_cerveceros())
   local zona = intentar(GetRealZoneText)
   if type(zona) == "string" and zona ~= "" then x.zn = zona end
   local sub = intentar(GetSubZoneText)
