@@ -10,6 +10,7 @@
 --   ra = raza (clave en inglés: "Human", "NightElf"...)   sx = sexo ("M" hombre o "F" mujer)
 --   g = equipo [{s = casilla 1-19, i = id del objeto, n = nombre, e = id del encantamiento, q = calidad 0-8, l = nivel,
 --                ic = nombre del icono, en = texto del encantamiento, d = líneas de la descripción ["g|texto", ...]}]
+--        tf = transfiguración {i = objeto que aparenta, n = nombre, ic = icono, q = calidad} o {o = 1} si la pieza está oculta
 --        (en d, la letra antes de | es el color: n normal, g verde, r rojo, y amarillo, x gris; \t separa izquierda y derecha)
 --   st = estadísticas {str, agi, sta, int, spi, armor, hp, power, power_type, ap, sp, heal, crit, rcrit, scrit, dodge, parry, block, resil}
 --   t = talentos de la rama 1 (o los únicos) [{n = nombre del árbol, p = puntos, t = [{n = nombre, r = rango, m = rango máximo,
@@ -23,7 +24,7 @@ local ADDON, ns = ...
 ns = ns or {}
 
 local VERSION_FORMATO = 1
-local VERSION_ADDON = "1.12" -- la misma que en el .toc: es la que dice /wfgversion
+local VERSION_ADDON = "1.13" -- la misma que en el .toc: es la que dice /wfgversion
 local PREFIJO = "!WFG:" .. VERSION_FORMATO .. ":"
 
 -- Llama a una función del juego sin que un fallo rompa el addon (si no existe o falla, devuelve nil).
@@ -358,6 +359,138 @@ local function nombre_icono(textura)
   return nil
 end
 
+-- ------------------------------------------------------------------ transfiguración
+
+-- Lo que el juego dice de la transfiguración de una casilla (vía C_Transmog, como la ventana de transfiguración de Forever).
+-- Devuelve la tabla del juego (appliedSourceID, baseSourceID, isHideVisual...) o nil, y cómo se pidió (para /wfgtransfig).
+local function info_visual(casilla)
+  if not (C_Transmog and type(C_Transmog.GetSlotVisualInfo) == "function") then return nil, "sin C_Transmog.GetSlotVisualInfo" end
+  local tipo = (Enum and Enum.TransmogType and Enum.TransmogType.Appearance) or 0
+  -- Forma de Forever (TransmogUtil.CreateTransmogLocation): la casilla de atuendo sale de la del inventario menos 1.
+  if C_TransmogOutfitInfo and type(C_TransmogOutfitInfo.GetTransmogOutfitSlotFromInventorySlot) == "function" then
+    local ranura = intentar(C_TransmogOutfitInfo.GetTransmogOutfitSlotFromInventorySlot, casilla - 1)
+    if ranura ~= nil then
+      local info = intentar(C_Transmog.GetSlotVisualInfo, { slot = ranura, slotID = casilla, transmogType = tipo, isSecondary = false })
+      if type(info) == "table" then return info, "atuendo" end
+    end
+  end
+  -- Forma de otros clientes: la ubicación que da TransmogUtil (si la interfaz de transfiguración ya está cargada).
+  if TransmogUtil and type(TransmogUtil.GetTransmogLocation) == "function" then
+    local ubicacion = intentar(TransmogUtil.GetTransmogLocation, casilla, tipo, false)
+    if type(ubicacion) == "table" then
+      local datos = type(ubicacion.GetData) == "function" and intentar(ubicacion.GetData, ubicacion) or ubicacion
+      local info = intentar(C_Transmog.GetSlotVisualInfo, datos)
+      if type(info) == "table" then return info, "TransmogUtil" end
+    end
+  end
+  return nil, "el juego no dio datos"
+end
+
+-- Objeto que corresponde a una apariencia (sourceID): número, nombre y calidad.
+local function objeto_de_apariencia(fuente)
+  local id, nombre, calidad
+  if C_TransmogCollection and type(C_TransmogCollection.GetSourceInfo) == "function" then
+    local info = intentar(C_TransmogCollection.GetSourceInfo, fuente)
+    if type(info) == "table" then id, nombre, calidad = info.itemID, info.name, info.quality end
+  end
+  if type(id) ~= "number" and C_Transmog and type(C_Transmog.GetItemIDForSource) == "function" then
+    id = intentar(C_Transmog.GetItemIDForSource, fuente)
+  end
+  if type(id) ~= "number" and C_TransmogCollection and type(C_TransmogCollection.GetSourceItemID) == "function" then
+    id = intentar(C_TransmogCollection.GetSourceItemID, fuente)
+  end
+  return type(id) == "number" and id > 0 and id or nil, nombre, calidad
+end
+
+-- Respaldo: la descripción del objeto trae «Transfigurado a:» y el nombre del aspecto (en la misma línea o en la siguiente).
+local function transfiguracion_en_descripcion(lineas)
+  local cabecera = type(TRANSMOGRIFIED_HEADER) == "string" and TRANSMOGRIFIED_HEADER or nil
+  if not cabecera or cabecera == "" or type(lineas) ~= "table" then return nil end
+  cabecera = cabecera:gsub("[:：]%s*$", "")
+  for k, linea in ipairs(lineas) do
+    local texto = linea:match("^%a|(.*)$") or linea
+    if texto:sub(1, #cabecera) == cabecera then
+      local resto = texto:sub(#cabecera + 1):gsub("^[:：]?%s*", "")
+      if resto ~= "" then return resto end
+      local siguiente = lineas[k + 1]
+      siguiente = siguiente and (siguiente:match("^%a|(.*)$") or siguiente)
+      if siguiente and siguiente ~= "" then return (siguiente:gsub("\t.*", "")) end
+    end
+  end
+  return nil
+end
+
+-- Casco y capa ocultos con las opciones clásicas (si el cliente las tiene).
+local function oculto_por_opcion(casilla)
+  if casilla == 1 and type(ShowingHelm) == "function" then return intentar(ShowingHelm) == false end
+  if casilla == 15 and type(ShowingCloak) == "function" then return intentar(ShowingCloak) == false end
+  return false
+end
+
+-- Transfiguración de una casilla para la app: {i = objeto que aparenta, n = nombre, ic = icono, q = calidad}
+-- o {o = 1} si la pieza está oculta. nil si no está transfigurada (o el juego no lo dice).
+local function transfiguracion(casilla, id, lineas)
+  if oculto_por_opcion(casilla) then return { o = 1 } end
+  local info = info_visual(casilla)
+  if info then
+    if info.isHideVisual then return { o = 1 } end
+    local nada = (Constants and Constants.Transmog and Constants.Transmog.NoTransmogID) or 0
+    local aplicada, base = info.appliedSourceID, info.baseSourceID
+    if type(aplicada) == "number" and aplicada > 0 and aplicada ~= nada and aplicada ~= base then
+      local objeto, nombre, calidad = objeto_de_apariencia(aplicada)
+      if objeto and objeto ~= id then
+        local tf = { i = objeto }
+        if type(nombre) ~= "string" or nombre == "" then
+          nombre = intentar(GetItemInfo or (C_Item and C_Item.GetItemInfo), objeto)
+        end
+        if type(nombre) == "string" and nombre ~= "" then tf.n = nombre:sub(1, 80) end
+        if type(calidad) == "number" and calidad >= 0 and calidad <= 8 then tf.q = calidad end
+        local icono = type(GetItemIcon) == "function" and nombre_icono(intentar(GetItemIcon, objeto)) or nil
+        if not icono and C_Item and type(C_Item.GetItemIconByID) == "function" then
+          icono = nombre_icono(intentar(C_Item.GetItemIconByID, objeto))
+        end
+        if icono then tf.ic = icono end
+        return tf
+      end
+    end
+  end
+  local nombre = transfiguracion_en_descripcion(lineas)
+  if nombre then return { n = nombre:sub(1, 80) } end
+  return nil
+end
+
+-- Para /wfgtransfig: lo que se lee de cada casilla equipada.
+function ns.ProbarTransfiguracion()
+  local function di(t) print("|cffffd100WFG transfiguración:|r " .. t) end
+  di("versión del addon " .. VERSION_ADDON)
+  di("C_Transmog.GetSlotVisualInfo: " .. tostring(C_Transmog and type(C_Transmog.GetSlotVisualInfo) == "function")
+    .. " · C_TransmogOutfitInfo: " .. tostring(C_TransmogOutfitInfo ~= nil)
+    .. " · TransmogUtil: " .. tostring(TransmogUtil ~= nil)
+    .. " · ShowingHelm: " .. tostring(type(ShowingHelm) == "function"))
+  local hay = 0
+  for casilla = 1, 19 do
+    local id = intentar(GetInventoryItemID, "player", casilla)
+    if type(id) == "number" and id > 0 then
+      local info, via = info_visual(casilla)
+      local detalle = "casilla " .. casilla .. " (objeto " .. id .. "): "
+      if info then
+        detalle = detalle .. via .. " base " .. tostring(info.baseSourceID) .. " aplicada " .. tostring(info.appliedSourceID)
+          .. (info.isHideVisual and " OCULTA" or "")
+      else
+        detalle = detalle .. tostring(via)
+      end
+      local lineas = descripcion(function(t) t:SetInventoryItem("player", casilla) end)
+      local tf = transfiguracion(casilla, id, lineas)
+      if tf then
+        hay = hay + 1
+        detalle = detalle .. " → " .. (tf.o and "oculta" or ((tf.n or "?") .. (tf.i and (" [" .. tf.i .. "]") or " (solo nombre)")))
+      end
+      di(detalle)
+    end
+  end
+  di(hay .. " casillas con transfiguración u ocultas.")
+end
+
 -- Casillas: 1 cabeza ... 18 a distancia, y también camisa (4) y tabardo (19) para la ficha.
 local function equipo()
   local salida = {}
@@ -372,6 +505,8 @@ local function equipo()
         if icono then objeto.ic = icono end
         local lineas = descripcion(function(t) t:SetInventoryItem("player", casilla) end)
         if lineas and #lineas > 0 then objeto.d = lineas end
+        local tf = transfiguracion(casilla, id, lineas)
+        if tf then objeto.tf = tf end
         local actual, maxima = intentar(GetInventoryItemDurability, "player", casilla)
         if type(actual) == "number" and type(maxima) == "number" and maxima > 0 then objeto.du = { math.floor(actual), math.floor(maxima) } end
         local enlace = intentar(GetInventoryItemLink, "player", casilla)
@@ -2239,6 +2374,8 @@ if type(CreateFrame) == "function" then
   SlashCmdList["WFGPVPTEST"] = function() ns.ProbarPvp() end
   SLASH_WFGNOMBRES1 = "/wfgnombres"
   SlashCmdList["WFGNOMBRES"] = function() ns.MostrarNombres() end
+  SLASH_WFGTRANSFIG1 = "/wfgtransfig"
+  SlashCmdList["WFGTRANSFIG"] = function() ns.ProbarTransfiguracion() end
   SLASH_WFGASPECTO1 = "/wfgaspecto"
   SlashCmdList["WFGASPECTO"] = function() ns.ProbarAspecto() end
   SLASH_WFGBOTON1 = "/wfgboton"
