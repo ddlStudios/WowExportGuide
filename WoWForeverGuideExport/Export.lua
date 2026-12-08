@@ -24,7 +24,7 @@ local ADDON, ns = ...
 ns = ns or {}
 
 local VERSION_FORMATO = 1
-local VERSION_ADDON = "1.13" -- la misma que en el .toc: es la que dice /wfgversion
+local VERSION_ADDON = "1.14" -- la misma que en el .toc: es la que dice /wfgversion
 local PREFIJO = "!WFG:" .. VERSION_FORMATO .. ":"
 
 -- Llama a una función del juego sin que un fallo rompa el addon (si no existe o falla, devuelve nil).
@@ -402,6 +402,15 @@ local function objeto_de_apariencia(fuente)
   return type(id) == "number" and id > 0 and id or nil, nombre, calidad
 end
 
+-- La apariencia aplicada es la de «oculto» (transfigurar a nada).
+local function apariencia_oculta(fuente)
+  if C_TransmogCollection and type(C_TransmogCollection.GetSourceInfo) == "function" then
+    local info = intentar(C_TransmogCollection.GetSourceInfo, fuente)
+    if type(info) == "table" and info.isHideVisual then return true end
+  end
+  return false
+end
+
 -- Respaldo: la descripción del objeto trae «Transfigurado a:» y el nombre del aspecto (en la misma línea o en la siguiente).
 local function transfiguracion_en_descripcion(lineas)
   local cabecera = type(TRANSMOGRIFIED_HEADER) == "string" and TRANSMOGRIFIED_HEADER or nil
@@ -420,7 +429,8 @@ local function transfiguracion_en_descripcion(lineas)
   return nil
 end
 
--- Casco y capa ocultos con las opciones clásicas (si el cliente las tiene).
+-- Casco y capa ocultos con las opciones clásicas. Forever no tiene esa opción en su interfaz (solo se oculta
+-- transfigurando a «oculto»), así que el valor puede ser viejo: solo se muestra en /wfgtransfig, no se exporta.
 local function oculto_por_opcion(casilla)
   if casilla == 1 and type(ShowingHelm) == "function" then return intentar(ShowingHelm) == false end
   if casilla == 15 and type(ShowingCloak) == "function" then return intentar(ShowingCloak) == false end
@@ -430,13 +440,13 @@ end
 -- Transfiguración de una casilla para la app: {i = objeto que aparenta, n = nombre, ic = icono, q = calidad}
 -- o {o = 1} si la pieza está oculta. nil si no está transfigurada (o el juego no lo dice).
 local function transfiguracion(casilla, id, lineas)
-  if oculto_por_opcion(casilla) then return { o = 1 } end
   local info = info_visual(casilla)
   if info then
-    if info.isHideVisual then return { o = 1 } end
     local nada = (Constants and Constants.Transmog and Constants.Transmog.NoTransmogID) or 0
     local aplicada, base = info.appliedSourceID, info.baseSourceID
+    -- Solo cuenta si hay una apariencia aplicada distinta de la propia pieza (como hace la interfaz de Blizzard).
     if type(aplicada) == "number" and aplicada > 0 and aplicada ~= nada and aplicada ~= base then
+      if info.isHideVisual or apariencia_oculta(aplicada) then return { o = 1 } end
       local objeto, nombre, calidad = objeto_de_apariencia(aplicada)
       if objeto and objeto ~= id then
         local tf = { i = objeto }
@@ -475,10 +485,11 @@ function ns.ProbarTransfiguracion()
       local detalle = "casilla " .. casilla .. " (objeto " .. id .. "): "
       if info then
         detalle = detalle .. via .. " base " .. tostring(info.baseSourceID) .. " aplicada " .. tostring(info.appliedSourceID)
-          .. (info.isHideVisual and " OCULTA" or "")
+          .. (info.isHideVisual and " (marca de oculta)" or "")
       else
         detalle = detalle .. tostring(via)
       end
+      if oculto_por_opcion(casilla) then detalle = detalle .. " (opción clásica de ocultar activa; no se usa)" end
       local lineas = descripcion(function(t) t:SetInventoryItem("player", casilla) end)
       local tf = transfiguracion(casilla, id, lineas)
       if tf then
